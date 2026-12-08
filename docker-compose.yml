@@ -1,0 +1,83 @@
+services:
+  ray-head:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ray-tune-head
+    command: ["uvicorn", "src.api:app", "--host", "0.0.0.0", "--port", "8080"]
+    ports:
+      - "8080:8080"
+    environment:
+      - RAY_ARENA_ROLE=coordinator
+      - RAY_ARENA_CLUSTER_GPUS=4
+      - RAY_ARENA_GPU_TYPE=A100-80GB
+      - ARENA_DATA_PATH=/app/data/lora_benchmark_traces.json
+      - ARENA_CHECKPOINT_DIR=/app/checkpoints
+    volumes:
+      - arena_checkpoints:/app/checkpoints
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    networks:
+      - tune_mesh
+
+  gpu-worker-0:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ray-tune-worker-0
+    command: ["python", "-B", "-m", "src.asha_scheduler", "--worker-id", "worker-0", "--gpus", "2"]
+    depends_on:
+      ray-head:
+        condition: service_healthy
+    environment:
+      - RAY_ARENA_ROLE=worker
+      - RAY_ARENA_HEAD_URL=http://ray-head:8080
+      - NVIDIA_VISIBLE_DEVICES=0,1
+      - NCCL_P2P_LEVEL=NVL
+    volumes:
+      - arena_checkpoints:/app/checkpoints
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 2
+              capabilities: [gpu]
+    networks:
+      - tune_mesh
+
+  gpu-worker-1:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ray-tune-worker-1
+    command: ["python", "-B", "-m", "src.asha_scheduler", "--worker-id", "worker-1", "--gpus", "2"]
+    depends_on:
+      ray-head:
+        condition: service_healthy
+    environment:
+      - RAY_ARENA_ROLE=worker
+      - RAY_ARENA_HEAD_URL=http://ray-head:8080
+      - NVIDIA_VISIBLE_DEVICES=2,3
+      - NCCL_P2P_LEVEL=NVL
+    volumes:
+      - arena_checkpoints:/app/checkpoints
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 2
+              capabilities: [gpu]
+    networks:
+      - tune_mesh
+
+volumes:
+  arena_checkpoints:
+
+networks:
+  tune_mesh:
+    driver: bridge
